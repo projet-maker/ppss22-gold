@@ -1,0 +1,50 @@
+# Étape 1 : compiler le VRAI moteur ARMSX2 (application Android d'origine, GPL-3.0).
+# L'interface PPSS22 n'est PAS encore incluse dans cet APK. Jamais exécuté à ce jour.
+name: armsx2-apk
+on: [workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Libérer de la place
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Sources ARMSX2
+        run: git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/ARMSX2/ARMSX2.git armsx2
+      - name: Outils
+        run: |
+          rustup target add aarch64-linux-android
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+      - name: Extensions Gradle (script officiel, s'il existe)
+        working-directory: armsx2/platforms/android
+        run: |
+          S=../../.github/workflows/scripts/android/fetch-gradle-plugins.sh
+          if [ -f "$S" ]; then bash "$S"; fi
+      - name: Compiler
+        working-directory: armsx2/platforms/android
+        shell: bash
+        run: ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+      - name: Signer (clé d'essai) et préparer
+        run: |
+          mkdir out
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          keytool -genkeypair -keystore k.jks -storepass essai123 -keypass essai123 -alias essai -keyalg RSA -keysize 2048 -validity 3650 -dname CN=PPSS22
+          find armsx2/platforms/android/app/build/outputs/apk -name '*.apk' > apks.txt
+          test -s apks.txt
+          while read -r APK; do
+            N=$(basename "$APK")
+            if "$BT/apksigner" verify "$APK" >/dev/null 2>&1; then cp "$APK" "out/$N"; else
+              "$BT/zipalign" -P 16 -f 4 "$APK" aligned.apk
+              "$BT/apksigner" sign --ks k.jks --ks-pass pass:essai123 --out "out/$N" aligned.apk
+            fi
+          done < apks.txt
+          git -C armsx2 rev-parse HEAD > out/SOURCE_COMMIT.txt
+          cp armsx2/COPYING.GPLv3 out/
+      - uses: actions/upload-artifact@v4
+        with: { name: armsx2-apk, path: out/ }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: journal-erreur, path: build.log }
