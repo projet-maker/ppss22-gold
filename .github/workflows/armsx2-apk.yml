@@ -1,5 +1,5 @@
 # Étape 1 : compiler le VRAI moteur ARMSX2 (application Android d'origine, GPL-3.0).
-# L'interface PPSS22 n'est PAS encore incluse dans cet APK. Jamais exécuté à ce jour.
+# L'interface PPSS22 n'est PAS encore incluse dans cet APK.
 name: armsx2-apk
 on: [workflow_dispatch]
 jobs:
@@ -18,6 +18,7 @@ jobs:
           rustup target add aarch64-linux-android
           sudo apt-get update && sudo apt-get install -y ninja-build
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6"
       - name: Extensions Gradle (script officiel, s'il existe)
         working-directory: armsx2/platforms/android
         run: |
