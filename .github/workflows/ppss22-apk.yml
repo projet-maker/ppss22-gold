@@ -1,0 +1,159 @@
+# PPSS22 Gold : accueil PPSS22 + moteur ARMSX2 (GPL-3.0).
+name: ppss22-apk
+on: [workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Libérer de la place
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Sources ARMSX2
+        run: git clone --recurse-submodules --shallow-submodules https://github.com/ARMSX2/ARMSX2.git armsx2 && git -C armsx2 checkout 2938eda7a0cf5f2d40e54feb30bcfd61bfbd73f6 && git -C armsx2 submodule update --init --recursive
+      - uses: actions/checkout@v4
+        with: { path: depot }
+      - name: Ajouter PPSS22
+        run: |
+          A=armsx2/platforms/android/app/src/main
+          test -f depot/index.html
+          mkdir -p $A/assets/ppss22
+          cp depot/index.html $A/assets/ppss22/
+          cat > $A/java/com/armsx2/Ppss22Activity.kt <<'FIN'
+          package com.armsx2
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.OpenableColumns
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebView
+          import org.json.JSONObject
+
+          class Ppss22Activity : Activity() {
+              private lateinit var web: WebView
+              override fun onCreate(state: Bundle?) {
+                  super.onCreate(state)
+                  web = WebView(this)
+                  web.setBackgroundColor(0xFF3D2808.toInt())
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.addJavascriptInterface(Bridge(), "PPSS22Armsx")
+                  setContentView(web)
+                  web.loadUrl("file:///android_asset/ppss22/index.html")
+              }
+              inner class Bridge {
+                  @JavascriptInterface fun pick() = runOnUiThread {
+                      startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
+                  }
+                  @JavascriptInterface fun play(uri: String) = runOnUiThread {
+                      startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setClassName(packageName, "com.armsx2.Main")
+                          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                  }
+                  @JavascriptInterface fun open() = runOnUiThread {
+                      startActivity(Intent().setClassName(packageName, "com.armsx2.Main"))
+                  }
+              }
+              override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+                  val uri = data?.data ?: return
+                  if (request != 1 || result != RESULT_OK) return
+                  runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                  val game = JSONObject().put("uri", uri.toString())
+                  contentResolver.query(uri, null, null, null, null)?.use {
+                      if (it.moveToFirst()) {
+                          game.put("name", it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)))
+                          game.put("size", it.getLong(it.getColumnIndexOrThrow(OpenableColumns.SIZE)))
+                      }
+                  }
+                  web.evaluateJavascript("document.dispatchEvent(new CustomEvent('ppss22:game-picked',{detail:$game}))", null)
+              }
+          }
+          FIN
+          cat > patch.py <<'FIN'
+          import pathlib
+          p = pathlib.Path('armsx2/platforms/android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          old = '<category android:name="android.intent.category.LAUNCHER" />'
+          assert s.count(old) == 1
+          s = s.replace(old, '')
+          act = """<activity android:name=".Ppss22Activity" android:label="PPSS22 Gold" android:exported="true"
+                      android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+                      android:theme="@style/Ppss22">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+          """ + '<activity android:name=".BootSplashActivity"'
+          s, n = __import__('re').subn(r'<activity\s+android:name="\.BootSplashActivity"', lambda m: act, s)
+          assert n == 1
+          for name in ('.BootSplashActivity', '.Main'):
+              s, n = __import__('re').subn('android:name="%s"(?=\\s)' % name.replace('.', '\\.'), lambda m: m.group(0) + ' android:screenOrientation="sensorLandscape"', s)
+              assert n == 1, name
+          p.write_text(s)
+          k = pathlib.Path('armsx2/platforms/android/app/src/main/java/com/armsx2/runtime/MainActivityRuntime.kt')
+          t = k.read_text()
+          old, n = __import__('re').subn(r'if \(requestedOrientation != requested\)(\s+)requestedOrientation = requested',
+              lambda m: 'val paysage = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE\n        if (requestedOrientation != paysage)' + m.group(1) + 'requestedOrientation = paysage', t)
+          assert n == 1
+          k.write_text(old)
+          r = pathlib.Path('armsx2/platforms/android/app/src/main/res')
+          base = '<item name="android:windowBackground">#3d2808</item>'
+          extra = '<item name="android:windowSplashScreenBackground">#3d2808</item><item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>'
+          for d, items in (('values', base), ('values-v31', base + extra)):
+              (r / d).mkdir(exist_ok=True)
+              (r / d / 'ppss22.xml').write_text('<resources><style name="Ppss22" parent="android:Theme.Black.NoTitleBar.Fullscreen">' + items + '</style></resources>')
+          FIN
+          python3 patch.py
+          git -C armsx2 diff > ppss22.patch
+      - name: Composants graphiques (shaderc)
+        run: |
+          find armsx2 -type f -path '*shaderc/third_party/CMakeLists.txt' > sc.txt
+          test -s sc.txt
+          while read -r F; do
+            D=$(dirname "$F"); R=$(dirname "$D")
+            if [ -f "$R/DEPS" ] && [ -f "$R/utils/git-sync-deps" ]; then python3 "$R/utils/git-sync-deps"; fi
+            for P in spirv-tools:SPIRV-Tools spirv-headers:SPIRV-Headers glslang:glslang; do
+              T="$D/${P%:*}"
+              if [ ! -f "$T/CMakeLists.txt" ]; then rm -rf "$T"; git clone --depth 1 "https://github.com/KhronosGroup/${P#*:}.git" "$T"; fi
+            done
+          done < sc.txt
+      - name: Outils
+        run: |
+          rustup target add aarch64-linux-android
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6"
+      - name: Extensions Gradle (script officiel, s'il existe)
+        working-directory: armsx2/platforms/android
+        run: |
+          S=../../.github/workflows/scripts/android/fetch-gradle-plugins.sh
+          if [ -f "$S" ]; then bash "$S"; fi
+      - name: Compiler
+        working-directory: armsx2/platforms/android
+        shell: bash
+        run: ./gradlew :app:assembleGithubRelease -Parmsx2.applicationId=com.ppss22.gold --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+      - name: Signer (clé d'essai) et préparer
+        run: |
+          mkdir out
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          keytool -genkeypair -keystore k.jks -storepass essai123 -keypass essai123 -alias essai -keyalg RSA -keysize 2048 -validity 3650 -dname CN=PPSS22
+          find armsx2/platforms/android/app/build/outputs/apk -name '*.apk' > apks.txt
+          test -s apks.txt
+          while read -r APK; do
+            N=$(basename "$APK")
+            if "$BT/apksigner" verify "$APK" >/dev/null 2>&1; then cp "$APK" "out/$N"; else
+              "$BT/zipalign" -P 16 -f 4 "$APK" aligned.apk
+              "$BT/apksigner" sign --ks k.jks --ks-pass pass:essai123 --out "out/$N" aligned.apk
+            fi
+          done < apks.txt
+          git -C armsx2 rev-parse HEAD > out/SOURCE_COMMIT.txt
+          cp armsx2/COPYING.GPLv3 out/
+          cp ppss22.patch out/
+      - uses: actions/upload-artifact@v4
+        with: { name: ppss22-apk, path: out/ }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: journal-erreur, path: build.log }
