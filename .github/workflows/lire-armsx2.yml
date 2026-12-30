@@ -1,0 +1,13 @@
+name: lire-armsx2
+on: [workflow_dispatch]
+jobs:
+  lire:
+    runs-on: ubuntu-latest
+    steps:
+      - run: git clone --depth 1 https://github.com/ARMSX2/ARMSX2.git armsx2
+      - run: |
+          cd armsx2/platforms/android
+          git rev-parse HEAD > SOURCE_COMMIT.txt
+          find . \( -name '*.kt' -o -name '*.java' -o -name 'AndroidManifest.xml' -o -name '*.gradle' -o -name '*.gradle.kts' -o -path '*/res/values/strings.xml' -o -name SOURCE_COMMIT.txt \) -not -path '*/build/*' -print | zip -q "$GITHUB_WORKSPACE/armsx2-android.zip" -@
+      - uses: actions/upload-artifact@v4
+        with: { name: armsx2-android, path: armsx2-android.zip }
