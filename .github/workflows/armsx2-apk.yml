@@ -13,6 +13,18 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - name: Sources ARMSX2
         run: git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/ARMSX2/ARMSX2.git armsx2
+      - name: Composants graphiques (shaderc)
+        run: |
+          find armsx2 -type f -path '*shaderc/third_party/CMakeLists.txt' > sc.txt
+          test -s sc.txt
+          while read -r F; do
+            D=$(dirname "$F"); R=$(dirname "$D")
+            if [ -f "$R/DEPS" ] && [ -f "$R/utils/git-sync-deps" ]; then python3 "$R/utils/git-sync-deps"; fi
+            for P in spirv-tools:SPIRV-Tools spirv-headers:SPIRV-Headers glslang:glslang; do
+              T="$D/${P%:*}"
+              if [ ! -f "$T/CMakeLists.txt" ]; then rm -rf "$T"; git clone --depth 1 "https://github.com/KhronosGroup/${P#*:}.git" "$T"; fi
+            done
+          done < sc.txt
       - name: Outils
         run: |
           rustup target add aarch64-linux-android
